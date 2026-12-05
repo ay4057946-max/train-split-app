@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Train Split</string>
+    <string name="service_desc">Personal helper that reads the ixigo screen and shows a floating Stop button. Turn it off any time from the floating panel.</string>
+</resources>
