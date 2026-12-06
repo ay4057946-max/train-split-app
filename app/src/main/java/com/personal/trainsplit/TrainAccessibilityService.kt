@@ -159,9 +159,9 @@ class TrainAccessibilityService : AccessibilityService() {
             text = "Ready"
             setTextColor(Color.parseColor("#BDC1C6"))
             textSize = 12f
-            maxWidth = (230 * d).toInt()
-            maxLines = 4
+            maxLines = 6
             setPadding((4 * d).toInt(), (2 * d).toInt(), (4 * d).toInt(), (2 * d).toInt())
+            layoutParams = LinearLayout.LayoutParams((210 * d).toInt(), LinearLayout.LayoutParams.WRAP_CONTENT)
         }
         statusView = status
         box.addView(status)
@@ -406,9 +406,16 @@ class TrainAccessibilityService : AccessibilityService() {
         throw IllegalStateException("Could not reach the ixigo Trains search screen. Open it, then press Start again.")
     }
 
-    private fun setStation(isFrom: Boolean, code: String) {
+    private fun stationRows(): List<Pair<String, AccessibilityNodeInfo>> {
         val rowRe = Regex("^[A-Z0-9]{2,6} - .+")
-        val rows = textNodes().filter { rowRe.matches(it.first) }.sortedBy { topOf(it.second) }
+        return textNodes().filter { rowRe.matches(it.first) }.sortedBy { topOf(it.second) }
+    }
+
+    private fun codeOf(t: String): String = t.substringBefore(" - ")
+
+    private fun setStation(isFrom: Boolean, code: String) {
+        if (!tokens().contains("Search Trains")) throw IllegalStateException("Not on the ixigo search screen")
+        val rows = stationRows()
         if (rows.size < 2) throw IllegalStateException("Could not find the from/to boxes")
         val target = if (isFrom) rows[0] else rows[1]
         if (target.first.startsWith("$code - ")) return
@@ -433,7 +440,9 @@ class TrainAccessibilityService : AccessibilityService() {
         if (!found || rn == null) throw IllegalStateException("Station $code not found in ixigo")
         clickNode(rn)
         pause(1200)
-        waitFor(8000) { tokens().contains("Search Trains") }
+        if (!waitFor(6000) { tokens().contains("Search Trains") }) {
+            throw IllegalStateException("ixigo did not accept station $code")
+        }
     }
 
     private fun waitResults(): Boolean {
@@ -485,8 +494,27 @@ class TrainAccessibilityService : AccessibilityService() {
 
     private fun searchPairUi(from: String, to: String, day: Long): List<TrainRow> {
         goToMain()
-        setStation(true, from)
-        setStation(false, to)
+        val cur = stationRows()
+        if (cur.size >= 2) {
+            val curFrom = codeOf(cur[0].first)
+            val curTo = codeOf(cur[1].first)
+            if (from == curTo && to == curFrom) {
+                val swap = allNodes().firstOrNull { it.contentDescription?.toString() == "Swap stations" }
+                if (swap != null) {
+                    clickNode(swap)
+                    pause(1200)
+                }
+            } else if (from == curTo) {
+                setStation(false, to)
+                setStation(true, from)
+            } else {
+                setStation(true, from)
+                setStation(false, to)
+            }
+        } else {
+            setStation(true, from)
+            setStation(false, to)
+        }
         val btn = textNodes().firstOrNull { it.first == "Search Trains" }?.second
             ?: throw IllegalStateException("Search Trains button not found")
         clickNode(btn)
@@ -591,10 +619,20 @@ class TrainAccessibilityService : AccessibilityService() {
         }
         pause(1500)
         val today = LocalDate.now().toEpochDay()
+        var failures = 0
         val source = object : PairSource {
             override fun search(from: String, to: String, epochDay: Long): List<TrainRow> {
                 setStatus("Checking $from to $to")
-                return searchPairUi(from, to, epochDay)
+                try {
+                    val rows = searchPairUi(from, to, epochDay)
+                    failures = 0
+                    return rows
+                } catch (e: IllegalStateException) {
+                    failures++
+                    Store.addLog("Skipped $from to $to: ${e.message}")
+                    if (failures >= 3) throw e
+                    return emptyList()
+                }
             }
 
             override fun routeOf(row: TrainRow): List<String>? = routeOfUi(row)
