@@ -48,6 +48,9 @@ class TrainAccessibilityService : AccessibilityService() {
     private var nodeCount = 0
     private val routeCache = HashMap<String, List<String>>()
 
+    @Volatile
+    private var wantedClasses: List<String> = emptyList()
+
     // ------------------------------------------------------------ lifecycle
 
     override fun onServiceConnected() {
@@ -470,12 +473,46 @@ class TrainAccessibilityService : AccessibilityService() {
         waitResults()
     }
 
+    // Some seat cards only say "Click to Refresh". Tap the ones for classes we want, then wait.
+    private fun refreshStale() {
+        for (round in 0 until 2) {
+            val all = textNodes()
+            val stale = all.filter { it.first.equals("Click to Refresh", true) }
+            if (stale.isEmpty()) return
+            var clicked = 0
+            for (s in stale) {
+                if (clicked >= 6) break
+                checkStop()
+                val r = Rect()
+                s.second.getBoundsInScreen(r)
+                var cls: String? = null
+                var bestGap = Int.MAX_VALUE
+                for (c in all) {
+                    val cr = Rect()
+                    c.second.getBoundsInScreen(cr)
+                    val gap = r.top - cr.top
+                    if (gap in 1..160 && Math.abs(cr.left - r.left) < 40 && gap < bestGap && c.first.length <= 3) {
+                        cls = c.first
+                        bestGap = gap
+                    }
+                }
+                if (cls != null && wantedClasses.isNotEmpty() && !wantedClasses.contains(cls)) continue
+                clickNode(s.second)
+                clicked++
+                pause(1300)
+            }
+            if (clicked == 0) return
+            pause(2500)
+        }
+    }
+
     private fun readAllTrains(): List<TrainRow> {
         var rows: List<TrainRow> = emptyList()
         var lastSig = 0
         var same = 0
         for (i in 0 until 14) {
             checkStop()
+            refreshStale()
             val toks = tokens()
             rows = Parser.merge(rows + Parser.parseTrains(toks))
             val sig = toks.joinToString("|").hashCode()
@@ -592,6 +629,7 @@ class TrainAccessibilityService : AccessibilityService() {
         }
         stopRequested = false
         running = true
+        wantedClasses = p.classes
         routeCache.clear()
         Store.reset()
         Store.addLog("Started: ${p.from} to ${p.to}, ${p.daysAhead} day(s) ahead, up to ${p.stops} stop(s)")
